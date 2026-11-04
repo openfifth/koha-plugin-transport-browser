@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Adopt the plugin template's CI and release tooling: `npm run release:*` scripts and preflight, `DEVELOPMENT.md`, a `t/00-load.t` smoke test and the GitHub Actions workflow (already current/customised, left as is).
+- Remove the legacy zip-based release tooling and committed build artefacts (`checkVersionNumber.js`, `release_kpz.sh`); KPZ files are now built by CI on release tags.
+
 - Relicensed under AGPL-3.0-or-later: added `LICENSE`, SPDX header, and `license`/`license_url` plugin metadata (the licence is also stated in the description, which is what Koha displays).
 
 - `_parse_file_entry`/`_format_perms` no longer branch per transport type.
@@ -63,3 +66,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File listing with name, size, modification time, and permissions (SFTP)
 - DataTables integration for sortable, searchable file listings
 - Support for both FTP and SFTP transports via Koha::File::Transport infrastructure
+
+[Unreleased]: https://github.com/openfifth/koha-plugin-transport-browser/compare/v1.1.1...HEAD
