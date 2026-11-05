@@ -42,13 +42,13 @@ use Try::Tiny qw(catch try);
 use Koha::File::Transports;
 use Koha::Logger;
 
-our $VERSION         = '1.1.1';
+our $VERSION         = '1.1.2';
 
 our $metadata = {
     name            => 'Transport Browser',
     author          => 'Martin Renvoize',
     date_authored   => '2026-01-19',
-    date_updated    => '2026-07-21',
+    date_updated    => '2026-11-05',
     minimum_version => '25.11.00.000',
     maximum_version => undef,
     version         => $VERSION,
