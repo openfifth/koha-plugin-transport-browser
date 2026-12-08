@@ -557,7 +557,11 @@ sub _op_rename {
     my $raw = $transport->list_files();
     die( ( $self->_get_transport_error($transport) || 'Could not list the directory' ) . "\n" )
         unless defined $raw;
-    my @names = map { $_->{name} } @{ $self->_format_file_list($raw) };
+    my $entries = $self->_format_file_list($raw);
+    my ($source) = grep { $_->{name} eq $args->{name} } @$entries;
+    die "'$args->{name}' does not exist in this directory\n" unless $source;
+    die "'$args->{name}' is a directory, not a file; only files can be renamed\n" if $source->{is_dir};
+    my @names = map { $_->{name} } @$entries;
     die "'$args->{new_name}' already exists in this directory\n"
         if Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::name_exists( $args->{new_name}, \@names );
     return $transport->rename_file( $args->{name}, $args->{new_name} );
