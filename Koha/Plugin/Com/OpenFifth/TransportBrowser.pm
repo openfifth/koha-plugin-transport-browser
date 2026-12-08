@@ -37,6 +37,7 @@ use Modern::Perl;
 use base qw(Koha::Plugins::Base);
 
 use CGI;
+use File::Temp ();
 use Try::Tiny qw(catch try);
 
 use C4::Auth ();
@@ -435,6 +436,11 @@ sub _handle_operation {
         }
     );
 
+    if ( $result->{ok} && $result->{local_file} ) {
+        $self->_stream_download( $result, scalar $cgi->param('name') );
+        return;
+    }
+
     return $self->_browse_transport( $transport_id, $path, $result );
 }
 
@@ -464,6 +470,7 @@ sub _audit {
 my %OPERATIONS = (
     delete => { run => \&_op_delete, done => 'Deleted' },
     rename => { run => \&_op_rename, done => 'Renamed', needs_new_name => 1 },
+    download => { run => \&_op_download, done => 'Downloaded' },
 );
 
 =head2 _run_operation
@@ -478,7 +485,7 @@ my %OPERATIONS = (
         new_name     => ...,           # optional (rename)
         fh           => ..., size => ...,  # optional (upload)
     } );
-    # => { ok => 0|1, message => $text }
+    # => { ok => 0|1, message => $text, local_file => $tmp }  (local_file: download only)
 
 Order: validate (name, path, known operation) -> Policy::allowed (denied:
 audit, then refuse) -> L</_audit> (if it dies the operation is refused) ->
@@ -540,7 +547,9 @@ sub _run_operation {
         return $fail->("Could not $op '$name': $why");
     }
 
-    return { ok => 1, message => "$spec->{done} '$name'." };
+    my %result = ( ok => 1, message => "$spec->{done} '$name'." );
+    $result{local_file} = $args->{local_file} if $args->{local_file};
+    return \%result;
 }
 
 sub _op_delete {
@@ -554,17 +563,84 @@ sub _op_delete {
 # the runner) on refusal.
 sub _op_rename {
     my ( $self, $transport, $args ) = @_;
-    my $raw = $transport->list_files();
-    die( ( $self->_get_transport_error($transport) || 'Could not list the directory' ) . "\n" )
-        unless defined $raw;
-    my $entries = $self->_format_file_list($raw);
-    my ($source) = grep { $_->{name} eq $args->{name} } @$entries;
-    die "'$args->{name}' does not exist in this directory\n" unless $source;
-    die "'$args->{name}' is a directory, not a file; only files can be renamed\n" if $source->{is_dir};
+    my ( $source, $entries ) = $self->_find_source_file( $transport, $args->{name}, 'renamed' );
     my @names = map { $_->{name} } @$entries;
     die "'$args->{new_name}' already exists in this directory\n"
         if Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::name_exists( $args->{new_name}, \@names );
     return $transport->rename_file( $args->{name}, $args->{new_name} );
+}
+
+# Download (files only). Fetches the file into a File::Temp object (removed
+# when it goes out of scope) which the runner returns as C<local_file>.
+sub _op_download {
+    my ( $self, $transport, $args ) = @_;
+    $self->_find_source_file( $transport, $args->{name}, 'downloaded' );
+    my $tmp = File::Temp->new( UNLINK => 1, TEMPLATE => 'transport-browser-XXXXXX', TMPDIR => 1 );
+    close $tmp;
+    return unless $transport->download_file( $args->{name}, $tmp->filename );
+    $args->{local_file} = $tmp;
+    return 1;
+}
+
+# Lists the current directory and returns ( $entry, \@entries ) for $name.
+# Dies (message surfaced by the runner) if the listing fails, the entry is
+# missing, or it is a directory. $verb completes "only files can be ...".
+sub _find_source_file {
+    my ( $self, $transport, $name, $verb ) = @_;
+    my $raw = $transport->list_files();
+    die( ( $self->_get_transport_error($transport) || 'Could not list the directory' ) . "\n" )
+        unless defined $raw;
+    my $entries = $self->_format_file_list($raw);
+    my ($source) = grep { $_->{name} eq $name } @$entries;
+    die "'$name' does not exist in this directory\n" unless $source;
+    die "'$name' is a directory, not a file; only files can be $verb\n" if $source->{is_dir};
+    return ( $source, $entries );
+}
+
+=head2 _content_disposition
+
+    my $header_value = _content_disposition($name);
+
+C<attachment> disposition for a download. The plain C<filename> is an ASCII
+fallback with every character outside C<[A-Za-z0-9._ -]> replaced by C<_>
+(so quotes, backslashes and CR/LF cannot break out of the header); the
+RFC 5987 C<filename*> carries the UTF-8 percent-encoded real name.
+
+=cut
+
+sub _content_disposition {
+    my ($name) = @_;
+    ( my $ascii = $name ) =~ s/[^A-Za-z0-9._ -]/_/g;
+    my $bytes = $name;
+    utf8::encode($bytes);
+    $bytes =~ s/([^A-Za-z0-9._-])/sprintf( '%%%02X', ord $1 )/ge;
+    return qq{attachment; filename="$ascii"; filename*=UTF-8''$bytes};
+}
+
+=head2 _stream_download
+
+Prints the download response (headers, then the temp file in chunks) and
+nothing else. The temp file is removed when the caller's result is released.
+
+=cut
+
+sub _stream_download {
+    my ( $self, $result, $name ) = @_;
+    my $file = "$result->{local_file}";
+    my $size = -s $file;
+    open my $in, '<:raw', $file or do {
+        $self->{logger}->error("Transport Browser: cannot read temp file: $!");
+        return 0;
+    };
+    binmode STDOUT;
+    print "Content-Type: application/octet-stream\r\n",
+        'Content-Disposition: ', _content_disposition($name), "\r\n",
+        "Content-Length: $size\r\n",
+        "X-Content-Type-Options: nosniff\r\n\r\n";
+    my $buf;
+    while ( read( $in, $buf, 65536 ) ) { print $buf }
+    close $in;
+    return 1;
 }
 
 =head2 _show_transport_list

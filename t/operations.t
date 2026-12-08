@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 use Modern::Perl;
-use Test::More tests => 8 + 1;
+use Test::More tests => 10 + 1;
 use Test::MockModule;
 use JSON::MaybeXS qw(encode_json decode_json);
 
@@ -27,6 +27,7 @@ our @EVENTS;
     sub change_directory { my ( $s, @a ) = @_; push @main::EVENTS, [ 'change_directory', @a ]; $s->{cd_ok} }
     sub delete_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'delete_file',      @a ]; $s->{del_ok} }
     sub list_files       { my ( $s, @a ) = @_; push @main::EVENTS, [ 'list_files',       @a ]; $s->{listing} }
+    sub download_file    { my ( $s, @a ) = @_; push @main::EVENTS, [ 'download_file',    @a ]; if ( $s->{dl_ok} // 1 ) { open my $fh, '>', $a[1] or die; print $fh 'payload'; close $fh } $s->{dl_ok} // 1 }
     sub rename_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'rename_file',      @a ]; $s->{ren_ok} }
     sub object_messages  { $_[0]->{messages} // [] }
 
@@ -60,7 +61,7 @@ sub setup {
     %Test::TB::STORE = ();
     $Test::TB::STORE{config} = encode_json(
         {
-            transports => { 7 => { delete => $o{delete_enabled} // 1, rename => 1 } },
+            transports => { 7 => { delete => $o{delete_enabled} // 1, rename => 1, download => $o{download_enabled} // 1 } },
             writers    => $o{writers} // ['alice'],
         }
     );
@@ -239,6 +240,78 @@ subtest 'rename' => sub {
     ( $p, $t ) = setup( log_die => 1, transport => { listing => \@listing } );
     rrun( $p, $t );
     is( scalar @EVENTS, 0, 'logaction dies: transport untouched' );
+};
+
+sub drun { my ( $p, $t, %o ) = @_; return run( $p, $t, op => 'download', %o ) }
+
+subtest 'download' => sub {
+    plan tests => 26;
+    my @listing = ( { filename => 'a.csv', type => 'f' }, { filename => 'd', type => 'directory' } );
+
+    my ( $p, $t ) = setup( transport => { listing => \@listing } );
+    my $r = drun( $p, $t );
+    is( $r->{ok}, 1, 'download ok' );
+    ok( $r->{local_file} && -e "$r->{local_file}", 'local_file exists' );
+    is( do { local ( @ARGV, $/ ) = ("$r->{local_file}"); <> }, 'payload', 'content downloaded into local_file' );
+    is_deeply( ev(), [qw(logaction change_directory list_files download_file)], 'order: audit, cd, list, download' );
+    is( $logged[0][1], 'DOWNLOAD', 'audited as DOWNLOAD' );
+    is( decode_json( $logged[0][3] )->{outcome}, 'attempted', 'audited before transfer' );
+    is_deeply( $EVENTS[1], [ 'change_directory', '/in' ], 'cd args' );
+    is( $EVENTS[3][1], 'a.csv', 'download_file remote name' );
+    is( $EVENTS[3][2], "$r->{local_file}", 'download_file local path is local_file' );
+    my $name = "$r->{local_file}";
+    undef $r;
+    ok( !-e $name, 'temp file removed when result released' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = drun( $p, $t, userid => 'mallory' );
+    is( $r->{ok}, 0, 'not-allowed refused' );
+    is_deeply( ev(), ['logaction'], 'only denial audit' );
+    is( decode_json( $logged[0][3] )->{outcome}, 'denied', 'denial audited' );
+
+    ( $p, $t ) = setup( download_enabled => 0, transport => { listing => \@listing } );
+    $r = drun( $p, $t );
+    is( $r->{ok}, 0, 'download-off transport refused' );
+    is( scalar( grep { $_ eq 'download_file' } @{ ev() } ), 0, 'download_file never called (off)' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = drun( $p, $t, name => '../x' );
+    is( $r->{ok}, 0, 'traversal name refused' );
+    is( scalar @EVENTS, 0, 'untouched' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = drun( $p, $t, name => 'd' );
+    is( $r->{ok}, 0, 'directory refused' );
+    is( scalar( grep { $_ eq 'download_file' } @{ ev() } ), 0, 'download_file not called for directory' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = drun( $p, $t, name => 'missing.csv' );
+    is( $r->{ok}, 0, 'missing source refused' );
+    is( scalar( grep { $_ eq 'download_file' } @{ ev() } ), 0, 'download_file not called for missing' );
+
+    ( $p, $t ) = setup( log_die => 1, transport => { listing => \@listing } );
+    drun( $p, $t );
+    is( scalar @EVENTS, 0, 'logaction dies: transport untouched' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing, dl_ok => 0, messages => [ Test::Message->new( type => 'error', payload => { error => 'Read failed' } ) ] } );
+    $r = drun( $p, $t );
+    is( $r->{ok}, 0, 'transport failure -> not ok' );
+    like( $r->{message}, qr/Read failed/, 'error surfaced' );
+    ok( !$r->{local_file}, 'no local_file on failure' );
+
+    my $hdr = Koha::Plugin::Com::OpenFifth::TransportBrowser::_content_disposition(qq{a"b\r\nSet-Cookie: x=1.csv});
+    unlike( $hdr, qr/[\r\n]/, 'content-disposition has no CR/LF' );
+};
+
+subtest 'content-disposition header building' => sub {
+    plan tests => 5;
+    my $cd = \&Koha::Plugin::Com::OpenFifth::TransportBrowser::_content_disposition;
+    is( $cd->('a.csv'), q{attachment; filename="a.csv"; filename*=UTF-8''a.csv}, 'plain name' );
+    my $h = $cd->(qq{x"y\\z\r\nEvil: 1.csv});
+    like( $h, qr/^attachment; filename="[A-Za-z0-9._ -]*"; filename\*=UTF-8''[A-Za-z0-9%._-]+\z/, 'only safe characters' );
+    unlike( $h, qr/[\r\n]/, 'no CRLF' );
+    like( $cd->("caf\x{e9}.csv"), qr/filename\*=UTF-8''caf%C3%A9\.csv/, 'utf-8 percent-encoded' );
+    like( $cd->("caf\x{e9}.csv"), qr/filename="caf_\.csv"/, 'ascii fallback' );
 };
 
 subtest 'resolve_path joins base and display path' => sub {
