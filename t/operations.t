@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 use Modern::Perl;
-use Test::More tests => 8;
+use Test::More tests => 8 + 1;
 use Test::MockModule;
 use JSON::MaybeXS qw(encode_json decode_json);
 
@@ -23,9 +23,11 @@ our @EVENTS;
     sub retrieve_data { my ( $self, $k ) = @_; $STORE{$k} }
 
     package Test::Transport;
-    sub new { my ( $c, %a ) = @_; bless { cd_ok => 1, del_ok => 1, %a }, $c }
+    sub new { my ( $c, %a ) = @_; bless { cd_ok => 1, del_ok => 1, ren_ok => 1, listing => [], %a }, $c }
     sub change_directory { my ( $s, @a ) = @_; push @main::EVENTS, [ 'change_directory', @a ]; $s->{cd_ok} }
     sub delete_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'delete_file',      @a ]; $s->{del_ok} }
+    sub list_files       { my ( $s, @a ) = @_; push @main::EVENTS, [ 'list_files',       @a ]; $s->{listing} }
+    sub rename_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'rename_file',      @a ]; $s->{ren_ok} }
     sub object_messages  { $_[0]->{messages} // [] }
 
     package Test::Message;
@@ -166,12 +168,61 @@ subtest 'transport errors are surfaced' => sub {
     like( $r->{message}, qr/No such dir/, 'cd error in message' );
 };
 
-subtest 'unsupported op in runner is refused (no branch yet)' => sub {
+subtest 'unsupported op in runner is refused' => sub {
     plan tests => 2;
     my ( $p, $t ) = setup();
-    my $r = run( $p, $t, op => 'rename', new_name => 'b.csv' );
-    is( $r->{ok}, 0, 'rename not implemented yet -> not ok' );
-    is( scalar( grep { $_->[0] eq 'delete_file' } @EVENTS ), 0, 'no delete' );
+    my $r = run( $p, $t, op => 'chmod' );
+    is( $r->{ok}, 0, 'unknown op -> not ok' );
+    is( scalar @EVENTS, 0, 'untouched' );
+};
+
+sub rrun { my ( $p, $t, %o ) = @_; return run( $p, $t, op => 'rename', new_name => 'b.csv', %o ) }
+sub ev   { [ map { $_->[0] } @EVENTS ] }
+
+subtest 'rename' => sub {
+    plan tests => 20;
+    my @listing = ( { filename => 'a.csv', type => 'f' }, { filename => 'report.csv', type => 'f' } );
+
+    my ( $p, $t ) = setup( transport => { listing => \@listing } );
+    my $r = rrun( $p, $t );
+    is( $r->{ok}, 1, 'rename ok' );
+    is_deeply( ev(), [qw(logaction change_directory list_files rename_file)], 'order: audit, cd, list, rename' );
+    is_deeply( $EVENTS[1], [ 'change_directory', '/in' ], 'cd args' );
+    is_deeply( $EVENTS[3], [ 'rename_file', 'a.csv', 'b.csv' ], 'rename_file exact args' );
+    is( $logged[0][1], 'RENAME', 'audited as RENAME' );
+    is( decode_json( $logged[0][3] )->{new_name}, 'b.csv', 'audit includes new name' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = rrun( $p, $t, new_name => 'a/b' );
+    is( $r->{ok}, 0, 'slash in new_name refused' );
+    is( scalar @EVENTS, 0, 'transport untouched, nothing audited' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = rrun( $p, $t, new_name => undef );
+    is( $r->{ok}, 0, 'missing new_name refused' );
+    is( scalar @EVENTS, 0, 'untouched' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = rrun( $p, $t, new_name => 'REPORT.csv' );
+    is( $r->{ok}, 0, 'case-insensitive collision refused' );
+    like( $r->{message}, qr/exist/i, 'message says exists' );
+    is( scalar( grep { $_ eq 'rename_file' } @{ ev() } ), 0, 'rename_file never called' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = rrun( $p, $t, userid => 'mallory' );
+    is( $r->{ok}, 0, 'not-allowed refused' );
+    is_deeply( ev(), ['logaction'], 'only denial audit' );
+    is( decode_json( $logged[0][3] )->{outcome}, 'denied', 'denial audited' );
+
+    ( $p, $t ) = setup( transport => { listing => undef, messages => [ Test::Message->new( type => 'error', payload => { error => 'Listing broke' } ) ] } );
+    $r = rrun( $p, $t );
+    is( $r->{ok}, 0, 'listing failure refuses rename' );
+    like( $r->{message}, qr/Listing broke/, 'transport error surfaced' );
+    is( scalar( grep { $_ eq 'rename_file' } @{ ev() } ), 0, 'rename_file not called' );
+
+    ( $p, $t ) = setup( log_die => 1, transport => { listing => \@listing } );
+    rrun( $p, $t );
+    is( scalar @EVENTS, 0, 'logaction dies: transport untouched' );
 };
 
 subtest 'resolve_path joins base and display path' => sub {
