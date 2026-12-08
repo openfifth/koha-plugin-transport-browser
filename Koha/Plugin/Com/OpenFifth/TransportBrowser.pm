@@ -431,6 +431,7 @@ sub _handle_operation {
             op           => $op,
             path         => $self->_resolve_path( $base_path, $path ),
             name         => scalar $cgi->param('name'),
+            new_name     => scalar $cgi->param('new_name'),
         }
     );
 
@@ -462,6 +463,7 @@ sub _audit {
 # audit, change_directory and error surfacing for it.
 my %OPERATIONS = (
     delete => { run => \&_op_delete, done => 'Deleted' },
+    rename => { run => \&_op_rename, done => 'Renamed', needs_new_name => 1 },
 );
 
 =head2 _run_operation
@@ -501,6 +503,8 @@ sub _run_operation {
         unless $Policy->can('valid_name')->($name);
     return $fail->('Invalid new file name.')
         if defined $args->{new_name} && !$Policy->can('valid_name')->( $args->{new_name} );
+    return $fail->('Invalid new file name.')
+        if $spec->{needs_new_name} && !defined $args->{new_name};
     return $fail->('Invalid path.')
         unless $Policy->can('valid_path')->($path);
 
@@ -542,6 +546,21 @@ sub _run_operation {
 sub _op_delete {
     my ( $self, $transport, $args ) = @_;
     return $transport->delete_file( $args->{name} );
+}
+
+# Rename (files only; the UI never offers it for directories). Lists the
+# current directory and refuses if the new name already exists there
+# (case-insensitive) or the listing fails. Dies with a message (surfaced by
+# the runner) on refusal.
+sub _op_rename {
+    my ( $self, $transport, $args ) = @_;
+    my $raw = $transport->list_files();
+    die( ( $self->_get_transport_error($transport) || 'Could not list the directory' ) . "\n" )
+        unless defined $raw;
+    my @names = map { $_->{name} } @{ $self->_format_file_list($raw) };
+    die "'$args->{new_name}' already exists in this directory\n"
+        if Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::name_exists( $args->{new_name}, \@names );
+    return $transport->rename_file( $args->{name}, $args->{new_name} );
 }
 
 =head2 _show_transport_list
@@ -719,6 +738,7 @@ sub _browse_transport {
         file_count     => scalar @{$files},
         status         => $status,
         can            => $self->_capabilities($transport_id),
+        csrf_token     => $self->_csrf_token,
     );
 
     $self->output_html( $template->output() );

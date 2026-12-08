@@ -170,7 +170,7 @@
                                         <th>Size</th>
                                         <th>Modified</th>
                                         <th>Permissions</th>
-                                        [% IF can.delete %]<th>Actions</th>[% END %]
+                                        [% IF can.delete || can.rename %]<th>Actions</th>[% END %]
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -211,12 +211,27 @@
                                                     &mdash;
                                                 [% END %]
                                             </td>
-                                            [% IF can.delete %]
+                                            [% IF can.delete || can.rename %]
                                                 <td>
                                                     [% UNLESS file.is_dir %]
-                                                        <a href="/cgi-bin/koha/plugins/run.pl?class=[% CLASS %]&method=tool&op=confirm-delete&transport_id=[% transport_id %]&path=[% current_path | uri %]&name=[% file.name | uri %]" class="btn btn-default btn-sm">
-                                                            <i class="fa fa-trash"></i> Delete
-                                                        </a>
+                                                        [% IF can.rename %]
+                                                            <form method="post" action="/cgi-bin/koha/plugins/run.pl" class="d-inline-flex gap-1">
+                                                                <input type="hidden" name="class" value="[% CLASS | html %]">
+                                                                <input type="hidden" name="method" value="tool">
+                                                                <input type="hidden" name="op" value="cud-rename">
+                                                                <input type="hidden" name="csrf_token" value="[% csrf_token | html %]">
+                                                                <input type="hidden" name="transport_id" value="[% transport_id | html %]">
+                                                                <input type="hidden" name="path" value="[% current_path | html %]">
+                                                                <input type="hidden" name="name" value="[% file.name | html %]">
+                                                                <input type="text" name="new_name" value="[% file.name | html %]" class="form-control form-control-sm" required aria-label="New name for [% file.name | html %]">
+                                                                <button type="submit" class="btn btn-default btn-sm"><i class="fa fa-pencil"></i> Rename</button>
+                                                            </form>
+                                                        [% END %]
+                                                        [% IF can.delete %]
+                                                            <a href="/cgi-bin/koha/plugins/run.pl?class=[% CLASS %]&method=tool&op=confirm-delete&transport_id=[% transport_id %]&path=[% current_path | uri %]&name=[% file.name | uri %]" class="btn btn-default btn-sm">
+                                                                <i class="fa fa-trash"></i> Delete
+                                                            </a>
+                                                        [% END %]
                                                     [% END %]
                                                 </td>
                                             [% END %]
