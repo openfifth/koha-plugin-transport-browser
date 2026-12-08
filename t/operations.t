@@ -180,7 +180,7 @@ sub rrun { my ( $p, $t, %o ) = @_; return run( $p, $t, op => 'rename', new_name 
 sub ev   { [ map { $_->[0] } @EVENTS ] }
 
 subtest 'rename' => sub {
-    plan tests => 20;
+    plan tests => 26;
     my @listing = ( { filename => 'a.csv', type => 'f' }, { filename => 'report.csv', type => 'f' } );
 
     my ( $p, $t ) = setup( transport => { listing => \@listing } );
@@ -219,6 +219,22 @@ subtest 'rename' => sub {
     is( $r->{ok}, 0, 'listing failure refuses rename' );
     like( $r->{message}, qr/Listing broke/, 'transport error surfaced' );
     is( scalar( grep { $_ eq 'rename_file' } @{ ev() } ), 0, 'rename_file not called' );
+
+    my @dl = ( @listing, { filename => 'd', type => 'directory' } );
+    ( $p, $t ) = setup( transport => { listing => \@dl } );
+    $r = rrun( $p, $t, name => 'd' );
+    is( $r->{ok}, 0, 'directory source refused' );
+    like( $r->{message}, qr/not a file|directory/i, 'message explains' );
+    is( scalar( grep { $_ eq 'rename_file' } @{ ev() } ), 0, 'rename_file not called for directory' );
+
+    ( $p, $t ) = setup( transport => { listing => \@dl } );
+    $r = rrun( $p, $t, name => 'missing.csv' );
+    is( $r->{ok}, 0, 'nonexistent source refused' );
+    is( scalar( grep { $_ eq 'rename_file' } @{ ev() } ), 0, 'rename_file not called for missing source' );
+
+    ( $p, $t ) = setup( transport => { listing => \@dl } );
+    $r = rrun( $p, $t, new_name => 'D' );
+    is( $r->{ok}, 0, 'collision with directory name refused' );
 
     ( $p, $t ) = setup( log_die => 1, transport => { listing => \@listing } );
     rrun( $p, $t );
