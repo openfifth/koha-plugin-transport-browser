@@ -227,6 +227,14 @@
                         </a>
                     </p>
 
+                [% ELSIF view == 'denied' %]
+                    <!-- Access denied View -->
+                    <h1>Access denied</h1>
+                    <div class="alert alert-danger">
+                        You do not have permission to use the Transport Browser. The
+                        <strong>manage_file_transports</strong> permission is required.
+                    </div>
+
                 [% ELSE %]
                     <!-- Unknown view fallback -->
                     <h1>Transport Browser</h1>

@@ -39,8 +39,16 @@ use base qw(Koha::Plugins::Base);
 use CGI;
 use Try::Tiny qw(catch try);
 
+use C4::Auth ();
+use C4::Context;
+use JSON::MaybeXS qw(encode_json);
+
 use Koha::File::Transports;
 use Koha::Logger;
+use Koha::Patrons;
+use Koha::Token;
+
+use Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy;
 
 our $VERSION         = '1.1.2';
 
@@ -95,6 +103,9 @@ sub tool {
     my ( $self, $args ) = @_;
     my $cgi = $self->{'cgi'};
 
+    return $self->_deny('tool.tt')
+        unless $self->_has_manage_permission( $self->_current_userid );
+
     my $transport_id = $cgi->param('transport_id');
     my $path = $cgi->param('path');
 
@@ -104,6 +115,165 @@ sub tool {
     else {
         $self->_show_transport_list();
     }
+}
+
+=head2 configure
+
+Settings page. Requires C<manage_file_transports> (on top of Koha's own plugin
+configure access). GET renders the form; POST (C<op=cud-save>) is CSRF-checked,
+drops writers that match no patron userid (reporting them) and stores the
+result under the C<config> plugin data key.
+
+CSRF: Koha's Plack middleware (Koha::Middleware::CSRF) already rejects POSTs to
+C<plugins/run.pl> without a valid C<csrf_token> and an C<op> starting with
+C<cud->; the explicit check here is defence in depth.
+
+=cut
+
+sub configure {
+    my ( $self, $args ) = @_;
+    my $cgi = $self->{'cgi'};
+
+    return $self->_deny('configure.tt')
+        unless $self->_has_manage_permission( $self->_current_userid );
+
+    my $template        = $self->get_template( { file => 'configure.tt' } );
+    my $transports      = $self->_list_transports;
+    my ( $saved, @unknown );
+
+    my $op = $cgi->param('op') // '';
+    if ( $op eq 'cud-save' ) {
+        return $self->_deny( 'configure.tt', 'Wrong CSRF token' )
+            unless $self->_check_csrf;
+
+        my %matrix;
+        for my $t (@$transports) {
+            my $id = $t->{id};
+            $matrix{$id} = {
+                map { $_ => ( $cgi->param("perm_${id}_$_") ? 1 : 0 ) }
+                    @Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::OPS
+            };
+        }
+
+        my ( %seen, @writers );
+        for my $login ( split /\r?\n/, scalar( $cgi->param('writers') // '' ) ) {
+            $login =~ s/^\s+|\s+$//g;
+            next unless length $login;
+            next if $seen{$login}++;
+            if ( $self->_patron_exists($login) ) {
+                push @writers, $login;
+            }
+            else {
+                push @unknown, $login;
+            }
+        }
+
+        $self->store_data( { config => encode_json( { transports => \%matrix, writers => \@writers } ) } );
+        $saved = 1;
+    }
+
+    my $settings = $self->_load_settings;
+
+    $template->param(
+        view            => 'configure',
+        transports      => $transports,
+        settings        => $settings,
+        writers_text    => join( "\n", @{ $settings->{writers} } ),
+        saved           => $saved,
+        unknown_writers => \@unknown,
+    );
+
+    $self->output_html( $template->output() );
+}
+
+=head2 _deny
+
+Render an access-denied page with HTTP 403.
+
+=cut
+
+sub _deny {
+    my ( $self, $file, $message ) = @_;
+
+    my $template = $self->get_template( { file => $file } );
+    $template->param( view => 'denied', denied_message => $message );
+    $self->output_html( $template->output(), '403 Forbidden' );
+    return;
+}
+
+=head2 _current_userid
+
+Login (userid) of the current staff user.
+
+=cut
+
+sub _current_userid {
+    my ($self) = @_;
+    my $userenv = C4::Context->userenv;
+    return $userenv ? $userenv->{id} : undef;
+}
+
+=head2 _has_manage_permission
+
+True if the user holds the C<manage_file_transports> permission.
+
+=cut
+
+sub _has_manage_permission {
+    my ( $self, $userid ) = @_;
+    return 0 unless defined $userid;
+    return C4::Auth::haspermission( $userid, { parameters => 'manage_file_transports' } ) ? 1 : 0;
+}
+
+=head2 _check_csrf
+
+Validate the posted C<csrf_token> against the CGISESSID session.
+
+=cut
+
+sub _check_csrf {
+    my ($self) = @_;
+    my $cgi = $self->{cgi};
+    return Koha::Token->new->check_csrf(
+        {
+            session_id => scalar $cgi->cookie('CGISESSID'),
+            token      => scalar $cgi->param('csrf_token'),
+        }
+    ) ? 1 : 0;
+}
+
+=head2 _patron_exists
+
+True if a patron with the given userid exists.
+
+=cut
+
+sub _patron_exists {
+    my ( $self, $userid ) = @_;
+    return Koha::Patrons->find( { userid => $userid } ) ? 1 : 0;
+}
+
+=head2 _list_transports
+
+Arrayref of C<< { id, name } >> hashes for every configured transport.
+
+=cut
+
+sub _list_transports {
+    my ($self) = @_;
+    return [ map { { id => $_->id, name => $_->name } } Koha::File::Transports->search->as_list ];
+}
+
+=head2 _load_settings
+
+Stored settings, parsed by Policy::parse_settings (all-off if none stored, so
+existing installs stay view-only).
+
+=cut
+
+sub _load_settings {
+    my ($self) = @_;
+    return Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::parse_settings( $self->retrieve_data('config') );
 }
 
 =head2 _show_transport_list

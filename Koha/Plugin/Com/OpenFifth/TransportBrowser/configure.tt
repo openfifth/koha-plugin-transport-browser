@@ -1,0 +1,132 @@
+[% USE raw %]
+[% USE Asset %]
+[% PROCESS 'i18n.inc' %]
+[% SET footerjs = 1 %]
+[% INCLUDE 'doc-head-open.inc' %]
+<title>[% FILTER collapse %]
+    [% t("Configure") | html %] &rsaquo;
+    [% t("Transport Browser") | html %] &rsaquo;
+    [% t("Plugins") | html %] &rsaquo;
+    [% t("Koha") | html %]
+[% END %]</title>
+[% INCLUDE 'doc-head-close.inc' %]
+<style>
+    .perm-matrix th, .perm-matrix td { text-align: center; }
+    .perm-matrix th:first-child, .perm-matrix td:first-child { text-align: left; }
+</style>
+</head>
+<body id="plugins_transport_browser_configure" class="plugins">
+[% WRAPPER 'header.inc' %]
+    [% INCLUDE 'cat-search.inc' %]
+[% END %]
+
+[% WRAPPER 'sub-header.inc' %]
+    [% WRAPPER breadcrumbs %]
+        [% WRAPPER breadcrumb_item %]
+            <a href="/cgi-bin/koha/plugins/plugins-home.pl">Plugins</a>
+        [% END %]
+        [% WRAPPER breadcrumb_item bc_active = 1 %]
+            <span>Transport Browser: Configure</span>
+        [% END %]
+    [% END %]
+[% END %]
+
+<div class="main container-fluid">
+    <div class="row">
+        <div class="col-md-10 order-md-2 order-sm-1">
+            <main>
+                [% IF view == 'denied' %]
+                    <h1>Access denied</h1>
+                    <div class="alert alert-danger">
+                        You do not have permission to configure the Transport Browser. The
+                        <strong>manage_file_transports</strong> permission is required.
+                    </div>
+                [% ELSE %]
+                    <h1>Transport Browser: Configure</h1>
+
+                    [% IF saved %]
+                        <div class="alert alert-success">Settings saved.</div>
+                    [% END %]
+                    [% IF unknown_writers.size %]
+                        <div class="alert alert-warning">
+                            The following logins match no patron and were not saved:
+                            [% FOREACH login IN unknown_writers %]<code>[% login | html %]</code>[% UNLESS loop.last %], [% END %][% END %]
+                        </div>
+                    [% END %]
+
+                    <p>
+                        Everything is view-only until enabled here. An operation is only available to a user
+                        who is listed under <em>Users allowed to change files</em> and only on transports where
+                        that operation is enabled. Superlibrarians are not exempt.
+                    </p>
+
+                    <form method="post" action="/cgi-bin/koha/plugins/run.pl">
+                        <input type="hidden" name="class" value="[% CLASS | html %]" />
+                        <input type="hidden" name="method" value="configure" />
+                        <input type="hidden" name="op" value="cud-save" />
+                        [% INCLUDE 'csrf-token.inc' %]
+
+                        <fieldset class="rows">
+                            <legend>Operations enabled per transport</legend>
+                            [% IF transports.size %]
+                                <table class="table table-striped perm-matrix">
+                                    <thead>
+                                        <tr>
+                                            <th>Transport</th>
+                                            <th>Download</th>
+                                            <th>Upload</th>
+                                            <th>Rename</th>
+                                            <th>Delete</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        [% FOREACH transport IN transports %]
+                                            [% SET perms = settings.transports.${transport.id} %]
+                                            <tr>
+                                                <td>[% transport.name | html %]</td>
+                                                [% FOREACH op IN [ 'download', 'upload', 'rename', 'delete' ] %]
+                                                    <td>
+                                                        <input type="checkbox" name="perm_[% transport.id | html %]_[% op %]" value="1" aria-label="[% op | html %] on [% transport.name | html %]" [% IF perms.$op %]checked="checked"[% END %] />
+                                                    </td>
+                                                [% END %]
+                                            </tr>
+                                        [% END %]
+                                    </tbody>
+                                </table>
+                            [% ELSE %]
+                                <div class="alert alert-info">No transport servers are configured.</div>
+                            [% END %]
+                        </fieldset>
+
+                        <fieldset class="rows">
+                            <legend>Users allowed to change files</legend>
+                            <ol>
+                                <li>
+                                    <label for="writers">Logins (one per line):</label>
+                                    <textarea name="writers" id="writers" rows="8" cols="40">[% writers_text | html %]</textarea>
+                                    <div class="hint">Patron logins (userid). Unknown logins are dropped on save.</div>
+                                </li>
+                            </ol>
+                        </fieldset>
+
+                        <fieldset class="action">
+                            <input type="submit" class="btn btn-primary" value="Save" />
+                            <a class="cancel" href="/cgi-bin/koha/plugins/plugins-home.pl">Cancel</a>
+                        </fieldset>
+                    </form>
+                [% END %]
+            </main>
+        </div>
+        <div class="col-md-2 order-sm-2 order-md-1">
+            <aside>
+                [% INCLUDE 'tools-menu.inc' %]
+            </aside>
+        </div>
+    </div>
+</div>
+
+[% MACRO jsinclude BLOCK %]
+    [% Asset.js("js/tools-menu.js") | $raw %]
+[% END %]
+
+[% INCLUDE 'intranet-bottom.inc' %]

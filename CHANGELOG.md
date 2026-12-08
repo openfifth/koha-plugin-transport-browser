@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A new Configure page (Plugins > Transport Browser > Actions > Configure) to
+  choose, per transport, which file operations are enabled, and which users
+  may change files. Saving requires the `manage_file_transports` permission
+  and is CSRF-protected.
+
+### Changed
+
+- The tool now requires the `manage_file_transports` permission on every
+  request; staff without it lose access and see an access-denied page.
+- Everything stays view-only until configured: no operation is enabled on any
+  transport and no user is allowed to change files by default.
+
 ## [1.1.2] - 2026-11-05
 
 ### Fixed
