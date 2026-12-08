@@ -170,7 +170,7 @@
                                         <th>Size</th>
                                         <th>Modified</th>
                                         <th>Permissions</th>
-                                        [% IF can.delete || can.rename %]<th>Actions</th>[% END %]
+                                        [% IF can.delete || can.rename || can.download %]<th>Actions</th>[% END %]
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -211,9 +211,21 @@
                                                     &mdash;
                                                 [% END %]
                                             </td>
-                                            [% IF can.delete || can.rename %]
+                                            [% IF can.delete || can.rename || can.download %]
                                                 <td>
                                                     [% UNLESS file.is_dir %]
+                                                        [% IF can.download %]
+                                                            <form method="post" action="/cgi-bin/koha/plugins/run.pl" class="d-inline">
+                                                                <input type="hidden" name="class" value="[% CLASS | html %]">
+                                                                <input type="hidden" name="method" value="tool">
+                                                                <input type="hidden" name="op" value="cud-download">
+                                                                <input type="hidden" name="csrf_token" value="[% csrf_token | html %]">
+                                                                <input type="hidden" name="transport_id" value="[% transport_id | html %]">
+                                                                <input type="hidden" name="path" value="[% current_path | html %]">
+                                                                <input type="hidden" name="name" value="[% file.name | html %]">
+                                                                <button type="submit" class="btn btn-default btn-sm"><i class="fa fa-download"></i> Download</button>
+                                                            </form>
+                                                        [% END %]
                                                         [% IF can.rename %]
                                                             <form method="post" action="/cgi-bin/koha/plugins/run.pl" class="d-inline-flex gap-1">
                                                                 <input type="hidden" name="class" value="[% CLASS | html %]">
