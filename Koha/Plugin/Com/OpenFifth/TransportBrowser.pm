@@ -155,7 +155,7 @@ sub configure {
 
     my $op = $cgi->param('op') // '';
     if ( $op eq 'cud-save' ) {
-        return $self->_deny( 'configure.tt', 'Wrong CSRF token' )
+        return $self->_deny( 'configure.tt', 'Wrong CSRF token: the form was not accepted. Reload the page and try again.' )
             unless $self->_check_csrf;
 
         my %matrix;
@@ -171,12 +171,12 @@ sub configure {
         for my $login ( split /\r?\n/, scalar( $cgi->param('writers') // '' ) ) {
             $login =~ s/^\s+|\s+$//g;
             next unless length $login;
-            next if $seen{$login}++;
-            if ( $self->_patron_exists($login) ) {
-                push @writers, $login;
+            my $canonical = $self->_patron_userid($login);
+            if ( defined $canonical ) {
+                push @writers, $canonical unless $seen{$canonical}++;
             }
             else {
-                push @unknown, $login;
+                push @unknown, $login unless $seen{"?$login"}++;
             }
         }
 
@@ -254,15 +254,30 @@ sub _check_csrf {
     ) ? 1 : 0;
 }
 
-=head2 _patron_exists
+=head2 _patron_userid
 
-True if a patron with the given userid exists.
+The canonical C<userid> of the patron matching the typed login (the database
+match may be case-insensitive), or undef if there is none. Writers are stored
+by this canonical id, which is what C<userenv> reports at request time.
 
 =cut
 
-sub _patron_exists {
-    my ( $self, $userid ) = @_;
-    return Koha::Patrons->find( { userid => $userid } ) ? 1 : 0;
+sub _patron_userid {
+    my ( $self, $login ) = @_;
+    my $patron = Koha::Patrons->find( { userid => $login } ) or return;
+    return $patron->userid;
+}
+
+=head2 _transport_name
+
+Display name of a transport (for breadcrumbs), or undef.
+
+=cut
+
+sub _transport_name {
+    my ( $self, $transport_id ) = @_;
+    my $transport = Koha::File::Transports->find($transport_id) or return;
+    return $transport->name || "Transport $transport_id";
 }
 
 =head2 _list_transports
@@ -395,8 +410,9 @@ sub _confirm_operation {
 
     my $template = $self->get_template( { file => 'tool.tt' } );
     $template->param(
-        view         => 'confirm',
-        confirm_op   => $op,
+        view           => 'confirm',
+        transport_name => $self->_transport_name($transport_id),
+        confirm_op     => $op,
         transport_id => $transport_id,
         current_path => $path // '/',
         file_name    => $name,
@@ -429,11 +445,17 @@ sub _handle_operation {
         my $fh = $cgi->upload('file');
         if ($fh) {
             $upload{fh}   = $fh;
-            $upload{size} = -s $fh;
+            $upload{size} = _handle_size($fh);
             $upload{name} = _upload_basename( scalar $cgi->param('file') );
         }
         else {
-            return $self->_browse_transport( $transport_id, $path, { ok => 0, message => 'No file was selected for upload.' } );
+
+            # No file: still go through the runner so that authorization and
+            # auditing happen first; _op_upload refuses once allowed. The
+            # placeholder name only exists to pass name validation.
+            $upload{fh}   = undef;
+            $upload{size} = undef;
+            $upload{name} = '(no file)';
         }
     }
 
@@ -451,8 +473,8 @@ sub _handle_operation {
     );
 
     if ( $result->{ok} && $result->{local_file} ) {
-        $self->_stream_download( $result, scalar $cgi->param('name') );
-        return;
+        return if $self->_stream_download( $result, scalar $cgi->param('name') );
+        $result = { ok => 0, message => 'The downloaded file could not be read back for sending.' };
     }
 
     return $self->_browse_transport( $transport_id, $path, $result );
@@ -502,10 +524,12 @@ my %OPERATIONS = (
     } );
     # => { ok => 0|1, message => $text, local_file => $tmp }  (local_file: download only)
 
-Order: validate (name, path, known operation) -> Policy::allowed (denied:
-audit, then refuse) -> L</_audit> (if it dies the operation is refused) ->
-C<change_directory($path)> -> the operation -> surface the transport error.
-Never dies.
+Order: validate (known operation, name, path; a refusal is audited with
+outcome C<rejected>) -> Policy::allowed (denied: audit, then refuse) ->
+L</_audit> C<attempted> (if it dies the operation is refused) ->
+C<change_directory($path)> -> the operation -> surface the transport error ->
+a best-effort second audit record with outcome C<success> or C<failure>
+(its failure is swallowed; the attempt record already exists). Never dies.
 
 =cut
 
@@ -518,16 +542,35 @@ sub _run_operation {
         @{$args}{qw(transport transport_id userid op path name)};
     $op //= '';
 
-    my $spec = $OPERATIONS{$op}
-        or return $fail->("Unsupported operation '$op'.");
+    # Best-effort audit write (rejections and outcomes): never dies.
+    my $note = sub {
+        my ( $action, $info ) = @_;
+        eval { $self->_audit( $action, $transport_id, $info ) };
+        $self->{logger}->warn("Transport Browser: could not audit $action ($info->{outcome}): $@") if $@;
+    };
+    my $trunc = sub { defined $_[0] ? substr( $_[0], 0, 255 ) : undef };
 
-    return $fail->('Invalid file name.')
+    my $spec = $OPERATIONS{$op};
+    unless ($spec) {
+        $note->( 'UNKNOWN', { userid => $userid, op => substr( $op, 0, 64 ), outcome => 'rejected', reason => 'unsupported operation' } );
+        return $fail->( "Unsupported operation '" . substr( $op, 0, 64 ) . "'." );
+    }
+
+    my $reject = sub {
+        my ($reason) = @_;
+        my %rej = ( userid => $userid, op => $op, path => $trunc->($path), name => $trunc->($name), outcome => 'rejected', reason => $reason );
+        $rej{new_name} = $trunc->( $args->{new_name} ) if defined $args->{new_name};
+        $note->( $op, \%rej );
+        return $fail->($reason);
+    };
+
+    return $reject->('Invalid file name.')
         unless $Policy->can('valid_name')->($name);
-    return $fail->('Invalid new file name.')
+    return $reject->('Invalid new file name.')
         if defined $args->{new_name} && !$Policy->can('valid_name')->( $args->{new_name} );
-    return $fail->('Invalid new file name.')
+    return $reject->('Invalid new file name.')
         if $spec->{needs_new_name} && !defined $args->{new_name};
-    return $fail->('Invalid path.')
+    return $reject->('Invalid path.')
         unless $Policy->can('valid_path')->($path);
 
     my %info = ( userid => $userid, op => $op, path => $path, name => $name );
@@ -535,7 +578,7 @@ sub _run_operation {
     $info{size}     = $args->{size}     if $op eq 'upload' && defined $args->{size};
 
     unless ( $Policy->can('allowed')->( $self->_load_settings, $userid, $transport_id, $op ) ) {
-        eval { $self->_audit( $op, $transport_id, { %info, outcome => 'denied' } ) };
+        $note->( $op, { %info, outcome => 'denied' } );
         $self->{logger}->warn("Transport Browser: denied $op by '" . ( $userid // '' ) . "' on transport $transport_id");
         return $fail->("You are not permitted to $op files on this transport.");
     }
@@ -560,8 +603,11 @@ sub _run_operation {
     unless ($ok) {
         my $why = $died || $self->_get_transport_error($transport) || 'Unknown error';
         $self->{logger}->error("Transport Browser: $op failed: $why");
+        $note->( $op, { %info, outcome => 'failure', error => "$why" } );
         return $fail->("Could not $op '$name': $why");
     }
+
+    $note->( $op, { %info, outcome => 'success' } );
 
     my %result = ( ok => 1, message => "$spec->{done} '$name'." );
     $result{local_file} = $args->{local_file} if $args->{local_file};
@@ -570,6 +616,10 @@ sub _run_operation {
 
 sub _op_delete {
     my ( $self, $transport, $args ) = @_;
+
+    # Same source check as rename/download (the transports' own delete
+    # primitives also refuse directories).
+    $self->_find_source_file( $transport, $args->{name}, 'deleted' );
     return $transport->delete_file( $args->{name} );
 }
 
@@ -579,6 +629,7 @@ sub _op_delete {
 # the runner) on refusal.
 sub _op_rename {
     my ( $self, $transport, $args ) = @_;
+    die "The new name is the same as the current name\n" if $args->{new_name} eq $args->{name};
     my ( $source, $entries ) = $self->_find_source_file( $transport, $args->{name}, 'renamed' );
     my @names = map { $_->{name} } @$entries;
     die "'$args->{new_name}' already exists in this directory\n"
@@ -606,7 +657,7 @@ sub _op_upload {
     my ( $self, $transport, $args ) = @_;
     my $Policy = 'Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy';
     my ( $fh, $size, $name ) = @{$args}{qw(fh size name)};
-    die "No file was received\n" unless $fh && defined $size && $size =~ /^\d+$/;
+    die "No file was selected for upload.\n" unless $fh && defined $size && $size =~ /^\d+$/;
     die "The file is empty; nothing to upload\n" if $size == 0;
     my $max = $Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::MAX_UPLOAD_BYTES;
     die sprintf( "The file is too large (%d bytes); the limit is %d MB\n", $size, $max / ( 1024 * 1024 ) )
@@ -619,6 +670,18 @@ sub _op_upload {
         if $Policy->can('name_exists')->( $name, \@names );
     seek( $fh, 0, 0 );
     return $transport->upload_file( $fh, $name );
+}
+
+=head2 _handle_size
+
+Size in bytes of an upload handle; 0 when it has none (e.g. an empty file).
+
+=cut
+
+sub _handle_size {
+    my ($fh) = @_;
+    my $s = -s $fh;
+    return $s || 0;
 }
 
 =head2 _upload_basename

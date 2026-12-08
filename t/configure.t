@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 use Modern::Perl;
-use Test::More tests => 20;
+use Test::More tests => 22;
 use JSON::MaybeXS qw(decode_json);
 
 use lib '.';
@@ -34,7 +34,8 @@ use_ok('Koha::Plugin::Com::OpenFifth::TransportBrowser');
     sub _current_userid        { $USERID }
     sub _has_manage_permission { $PERMITTED ? 1 : 0 }
     sub _check_csrf            { $CSRF_OK ? 1 : 0 }
-    sub _patron_exists         { my ( $self, $u ) = @_; scalar grep { $_ eq $u } @KNOWN }
+    # Canonical userid lookup, case-insensitive like the DB collation.
+    sub _patron_userid         { my ( $self, $u ) = @_; my ($k) = grep { lc $_ eq lc $u } @KNOWN; $k }
     sub _list_transports       { [ { id => 1, name => 'One' }, { id => 2, name => 'Two' } ] }
     sub store_data             { my ( $self, $d ) = @_; $STORE{$_} = $d->{$_} for keys %$d }
     sub retrieve_data          { my ( $self, $k ) = @_; $STORE{$k} }
@@ -132,6 +133,15 @@ sub plugin_with {
     my $c = decode_json( $Test::TB::STORE{config} );
     is_deeply( $c->{writers}, ['alice'], 'unknown login dropped from writers' );
     is_deeply( $Test::TB::PARAMS->{unknown_writers}, ['mallory'], 'unknown login reported' );
+}
+
+# --- canonical userid stored, not the typed string
+{
+    my $p = plugin_with( op => 'cud-save', writers => "Alice\nALICE\n bob\n" );
+    $p->configure( {} );
+    my $c = decode_json( $Test::TB::STORE{config} );
+    is_deeply( $c->{writers}, [qw(alice bob)], 'typed "Alice" saves canonical "alice"; de-duplicated on canonical id' );
+    is_deeply( $Test::TB::PARAMS->{unknown_writers}, [], 'no unknowns' );
 }
 
 # --- CSRF failure stores nothing
