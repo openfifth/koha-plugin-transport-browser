@@ -78,7 +78,7 @@ subtest 'valid_name' => sub {
 };
 
 subtest 'valid_path' => sub {
-    plan tests => 6;
+    plan tests => 7;
     my $v = $P->can('valid_path');
     is( $v->('/a/../b'),  0, '.. segment rejected' );
     is( $v->('..'),       0, 'bare .. rejected' );
