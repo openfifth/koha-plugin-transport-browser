@@ -41,6 +41,7 @@ use Try::Tiny qw(catch try);
 
 use C4::Auth ();
 use C4::Context;
+use C4::Log ();
 use JSON::MaybeXS qw(encode_json);
 
 use Koha::File::Transports;
@@ -108,6 +109,16 @@ sub tool {
 
     my $transport_id = $cgi->param('transport_id');
     my $path = $cgi->param('path');
+    my $op   = $cgi->param('op') // '';
+
+    # Write operations: cud-<op> performs it (POST, CSRF-checked);
+    # confirm-<op> renders a confirmation page (GET, performs nothing).
+    if ( $transport_id && $op =~ /^cud-([a-z]+)$/ ) {
+        return $self->_handle_operation( $1, $transport_id, $path );
+    }
+    if ( $transport_id && $op =~ /^confirm-([a-z]+)$/ ) {
+        return $self->_confirm_operation( $1, $transport_id, $path );
+    }
 
     if ( $transport_id ) {
         $self->_browse_transport( $transport_id, $path );
@@ -276,6 +287,263 @@ sub _load_settings {
     return Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::parse_settings( $self->retrieve_data('config') );
 }
 
+=head2 _capabilities
+
+    my $can = $self->_capabilities($transport_id);
+
+Hashref C<< { download => 0|1, upload => 0|1, rename => 0|1, delete => 0|1 } >>
+saying which operations Policy::allowed permits the current user on the
+transport. Used only to decide which controls the template shows; the server
+re-checks in L</_run_operation> regardless.
+
+=cut
+
+sub _capabilities {
+    my ( $self, $transport_id ) = @_;
+    my $settings = $self->_load_settings;
+    my $userid   = $self->_current_userid;
+    return {
+        map { $_ => Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::allowed( $settings, $userid, $transport_id, $_ ) }
+            @Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::OPS
+    };
+}
+
+=head2 _csrf_token
+
+A fresh CSRF token bound to the current CGISESSID session, for forms.
+
+=cut
+
+sub _csrf_token {
+    my ($self) = @_;
+    return Koha::Token->new->generate_csrf( { session_id => scalar $self->{cgi}->cookie('CGISESSID') } );
+}
+
+=head2 _resolve_path
+
+    my $actual = $self->_resolve_path( $base_path, $display_path );
+
+Convert a UI path (absolute from the user's point of view) into the path on
+the transport, relative to its initial working directory. Mirrors the mapping
+used for browsing.
+
+=cut
+
+sub _resolve_path {
+    my ( $self, $base_path, $path ) = @_;
+    $base_path //= '/';
+    return $base_path if !defined $path || $path eq '' || $path eq '/';
+    ( my $relative = $path ) =~ s|^/||;
+    return $base_path eq '/' ? "/$relative" : "$base_path/$relative";
+}
+
+=head2 _open_transport
+
+    my ( $transport, $base_path, $error ) = $self->_open_transport($transport_id);
+
+Find and connect a transport. On failure C<$transport> is undef and C<$error>
+says why.
+
+=cut
+
+sub _open_transport {
+    my ( $self, $transport_id ) = @_;
+
+    my $transport = Koha::File::Transports->find($transport_id)
+        or return ( undef, undef, "Transport with ID $transport_id not found" );
+
+    my ( $connected, $error, $base_path );
+    try {
+        $connected = $transport->connect();
+        if ($connected) {
+            $base_path = $transport->current_directory // '/';
+        }
+        else {
+            $error = $self->_get_transport_error($transport) || 'Unknown connection error';
+        }
+    }
+    catch {
+        $error = $_;
+    };
+
+    return ( undef, undef, "Failed to connect to transport: $error" ) unless $connected;
+    return ( $transport, $base_path, undef );
+}
+
+=head2 _confirm_operation
+
+Render the confirmation page for a destructive operation (currently only
+C<delete>). Performs nothing; the page's form POSTs C<cud-E<lt>opE<gt>> with a
+CSRF token. Refuses (403) if the current user could not perform the operation.
+
+=cut
+
+sub _confirm_operation {
+    my ( $self, $op, $transport_id, $path ) = @_;
+    my $cgi  = $self->{cgi};
+    my $name = $cgi->param('name');
+
+    return $self->_deny( 'tool.tt', 'This operation is not available.' )
+        unless $op eq 'delete'
+        && Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::allowed(
+        $self->_load_settings, $self->_current_userid, $transport_id, $op );
+
+    return $self->_browse_transport( $transport_id, $path, { ok => 0, message => 'Invalid file name or path.' } )
+        unless Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::valid_name($name)
+        && Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::valid_path( $path // '/' );
+
+    my $template = $self->get_template( { file => 'tool.tt' } );
+    $template->param(
+        view         => 'confirm',
+        confirm_op   => $op,
+        transport_id => $transport_id,
+        current_path => $path // '/',
+        file_name    => $name,
+        csrf_token   => $self->_csrf_token,
+    );
+    $self->output_html( $template->output() );
+}
+
+=head2 _handle_operation
+
+POST handler for C<op=cud-E<lt>opE<gt>>: verifies CSRF, connects, runs the
+operation through L</_run_operation> and re-renders the listing with the
+result as a status message.
+
+=cut
+
+sub _handle_operation {
+    my ( $self, $op, $transport_id, $path ) = @_;
+    my $cgi = $self->{cgi};
+
+    return $self->_deny( 'tool.tt', 'Wrong CSRF token' )
+        unless $self->_check_csrf;
+
+    my ( $transport, $base_path, $error ) = $self->_open_transport($transport_id);
+    return $self->_browse_transport( $transport_id, $path, { ok => 0, message => $error } )
+        unless $transport;
+
+    my $result = $self->_run_operation(
+        {
+            transport    => $transport,
+            transport_id => $transport_id,
+            userid       => $self->_current_userid,
+            op           => $op,
+            path         => $self->_resolve_path( $base_path, $path ),
+            name         => scalar $cgi->param('name'),
+        }
+    );
+
+    return $self->_browse_transport( $transport_id, $path, $result );
+}
+
+=head2 _audit
+
+    $self->_audit( $op, $transport_id, \%info );
+
+Write a C<TRANSPORT_BROWSER> action log entry (action is the upper-cased
+C<$op>, object number the transport id, info the JSON-encoded C<%info>).
+Dies if the entry cannot be written; callers must treat that as a refusal.
+
+=cut
+
+sub _audit {
+    my ( $self, $op, $transport_id, $info ) = @_;
+    C4::Log::logaction( 'TRANSPORT_BROWSER', uc($op), $transport_id, encode_json($info) );
+    return 1;
+}
+
+# Operation table. Each entry's C<run> is called as
+# C<< $handler->( $self, $transport, \%args ) >> AFTER the audit entry is
+# written and the transport has been moved to C<< $args{path} >>; it returns
+# true on success, false on failure (details in the transport's
+# object_messages). To add an operation (rename, download, upload), add an
+# entry here and a handler sub; the runner does validation, authorization,
+# audit, change_directory and error surfacing for it.
+my %OPERATIONS = (
+    delete => { run => \&_op_delete, done => 'Deleted' },
+);
+
+=head2 _run_operation
+
+    my $result = $self->_run_operation( {
+        transport    => $transport,    # connected Koha::File::Transport
+        transport_id => $id,
+        userid       => $userid,
+        op           => 'delete',
+        path         => '/dir',        # actual path on the transport
+        name         => 'file.csv',
+        new_name     => ...,           # optional (rename)
+        fh           => ..., size => ...,  # optional (upload)
+    } );
+    # => { ok => 0|1, message => $text }
+
+Order: validate (name, path, known operation) -> Policy::allowed (denied:
+audit, then refuse) -> L</_audit> (if it dies the operation is refused) ->
+C<change_directory($path)> -> the operation -> surface the transport error.
+Never dies.
+
+=cut
+
+sub _run_operation {
+    my ( $self, $args ) = @_;
+    my $Policy = 'Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy';
+    my $fail   = sub { return { ok => 0, message => $_[0] } };
+
+    my ( $transport, $transport_id, $userid, $op, $path, $name ) =
+        @{$args}{qw(transport transport_id userid op path name)};
+    $op //= '';
+
+    my $spec = $OPERATIONS{$op}
+        or return $fail->("Unsupported operation '$op'.");
+
+    return $fail->('Invalid file name.')
+        unless $Policy->can('valid_name')->($name);
+    return $fail->('Invalid new file name.')
+        if defined $args->{new_name} && !$Policy->can('valid_name')->( $args->{new_name} );
+    return $fail->('Invalid path.')
+        unless $Policy->can('valid_path')->($path);
+
+    my %info = ( userid => $userid, op => $op, path => $path, name => $name );
+    $info{new_name} = $args->{new_name} if defined $args->{new_name};
+
+    unless ( $Policy->can('allowed')->( $self->_load_settings, $userid, $transport_id, $op ) ) {
+        eval { $self->_audit( $op, $transport_id, { %info, outcome => 'denied' } ) };
+        $self->{logger}->warn("Transport Browser: denied $op by '" . ( $userid // '' ) . "' on transport $transport_id");
+        return $fail->("You are not permitted to $op files on this transport.");
+    }
+
+    # Fail closed: no audit record, no operation.
+    eval { $self->_audit( $op, $transport_id, { %info, outcome => 'attempted' } ) };
+    if ($@) {
+        $self->{logger}->error("Transport Browser: audit failed, refusing $op: $@");
+        return $fail->('The operation was refused because it could not be audited.');
+    }
+
+    my ( $ok, $died );
+    try {
+        if ( $transport->change_directory($path) ) {
+            $ok = $spec->{run}->( $self, $transport, $args );
+        }
+    }
+    catch {
+        $died = $_;
+    };
+
+    unless ($ok) {
+        my $why = $died || $self->_get_transport_error($transport) || 'Unknown error';
+        $self->{logger}->error("Transport Browser: $op failed: $why");
+        return $fail->("Could not $op '$name': $why");
+    }
+
+    return { ok => 1, message => "$spec->{done} '$name'." };
+}
+
+sub _op_delete {
+    my ( $self, $transport, $args ) = @_;
+    return $transport->delete_file( $args->{name} );
+}
+
 =head2 _show_transport_list
 
 Display list of available transports for selection.
@@ -299,12 +567,14 @@ sub _show_transport_list {
 
 =head2 _browse_transport
 
-Connect to a transport and browse its directory structure.
+Connect to a transport and browse its directory structure. The optional
+C<$status> (C<< { ok, message } >>, as returned by L</_run_operation>) is shown
+above the listing.
 
 =cut
 
 sub _browse_transport {
-    my ( $self, $transport_id, $path ) = @_;
+    my ( $self, $transport_id, $path, $status ) = @_;
 
     my $template = $self->get_template( { file => 'tool.tt' } );
     my $transport = Koha::File::Transports->find( $transport_id );
@@ -447,6 +717,8 @@ sub _browse_transport {
         files          => $files,
         listing_error  => $listing_error,
         file_count     => scalar @{$files},
+        status         => $status,
+        can            => $self->_capabilities($transport_id),
     );
 
     $self->output_html( $template->output() );
