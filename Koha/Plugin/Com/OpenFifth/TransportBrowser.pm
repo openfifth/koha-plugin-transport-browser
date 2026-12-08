@@ -52,13 +52,13 @@ use Koha::Token;
 
 use Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy;
 
-our $VERSION         = '1.1.2';
+our $VERSION         = '2.0.0';
 
 our $metadata = {
     name            => 'Transport Browser',
     author          => 'Martin Renvoize',
     date_authored   => '2026-01-19',
-    date_updated    => '2026-11-05',
+    date_updated    => '2026-12-08',
     minimum_version => '25.11.00.000',
     maximum_version => undef,
     version         => $VERSION,

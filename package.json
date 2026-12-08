@@ -6,8 +6,8 @@
     "module": "Koha::Plugin::Com::OpenFifth::TransportBrowser",
     "pm_path": "Koha/Plugin/Com/OpenFifth/TransportBrowser.pm"
   },
-  "version": "1.1.2",
-  "previous_version": "1.1.1",
+  "version": "2.0.0",
+  "previous_version": "1.1.2",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "version:patch": "node increment_version.js patch | cat",
