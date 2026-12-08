@@ -424,6 +424,19 @@ sub _handle_operation {
     return $self->_browse_transport( $transport_id, $path, { ok => 0, message => $error } )
         unless $transport;
 
+    my %upload;
+    if ( $op eq 'upload' ) {
+        my $fh = $cgi->upload('file');
+        if ($fh) {
+            $upload{fh}   = $fh;
+            $upload{size} = -s $fh;
+            $upload{name} = _upload_basename( scalar $cgi->param('file') );
+        }
+        else {
+            return $self->_browse_transport( $transport_id, $path, { ok => 0, message => 'No file was selected for upload.' } );
+        }
+    }
+
     my $result = $self->_run_operation(
         {
             transport    => $transport,
@@ -433,6 +446,7 @@ sub _handle_operation {
             path         => $self->_resolve_path( $base_path, $path ),
             name         => scalar $cgi->param('name'),
             new_name     => scalar $cgi->param('new_name'),
+            %upload,
         }
     );
 
@@ -471,6 +485,7 @@ my %OPERATIONS = (
     delete => { run => \&_op_delete, done => 'Deleted' },
     rename => { run => \&_op_rename, done => 'Renamed', needs_new_name => 1 },
     download => { run => \&_op_download, done => 'Downloaded' },
+    upload   => { run => \&_op_upload,   done => 'Uploaded' },
 );
 
 =head2 _run_operation
@@ -517,6 +532,7 @@ sub _run_operation {
 
     my %info = ( userid => $userid, op => $op, path => $path, name => $name );
     $info{new_name} = $args->{new_name} if defined $args->{new_name};
+    $info{size}     = $args->{size}     if $op eq 'upload' && defined $args->{size};
 
     unless ( $Policy->can('allowed')->( $self->_load_settings, $userid, $transport_id, $op ) ) {
         eval { $self->_audit( $op, $transport_id, { %info, outcome => 'denied' } ) };
@@ -580,6 +596,43 @@ sub _op_download {
     return unless $transport->download_file( $args->{name}, $tmp->filename );
     $args->{local_file} = $tmp;
     return 1;
+}
+
+# Upload from the CGI upload handle (never read into memory; the transport
+# streams it). Refuses an unreadable handle, an empty or over-cap file, and
+# any name that already exists in the directory (case-insensitive; files and
+# directories alike). Dies with a message (surfaced by the runner) on refusal.
+sub _op_upload {
+    my ( $self, $transport, $args ) = @_;
+    my $Policy = 'Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy';
+    my ( $fh, $size, $name ) = @{$args}{qw(fh size name)};
+    die "No file was received\n" unless $fh && defined $size && $size =~ /^\d+$/;
+    die "The file is empty; nothing to upload\n" if $size == 0;
+    my $max = $Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::MAX_UPLOAD_BYTES;
+    die sprintf( "The file is too large (%d bytes); the limit is %d MB\n", $size, $max / ( 1024 * 1024 ) )
+        if $size > $max;
+    my $raw = $transport->list_files();
+    die( ( $self->_get_transport_error($transport) || 'Could not list the directory' ) . "\n" )
+        unless defined $raw;
+    my @names = map { $_->{name} } @{ $self->_format_file_list($raw) };
+    die "'$name' already exists in this directory; uploads never overwrite\n"
+        if $Policy->can('name_exists')->( $name, \@names );
+    seek( $fh, 0, 0 );
+    return $transport->upload_file( $fh, $name );
+}
+
+=head2 _upload_basename
+
+Strips any client-side directory (Windows or Unix) from an uploaded file's
+name, leaving the base name.
+
+=cut
+
+sub _upload_basename {
+    my ($name) = @_;
+    return undef unless defined $name;
+    $name =~ s{.*[\\/]}{};
+    return $name;
 }
 
 # Lists the current directory and returns ( $entry, \@entries ) for $name.

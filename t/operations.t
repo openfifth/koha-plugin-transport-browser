@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 use Modern::Perl;
-use Test::More tests => 10 + 1;
+use Test::More tests => 11 + 1;
 use Test::MockModule;
 use JSON::MaybeXS qw(encode_json decode_json);
 
@@ -28,6 +28,7 @@ our @EVENTS;
     sub delete_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'delete_file',      @a ]; $s->{del_ok} }
     sub list_files       { my ( $s, @a ) = @_; push @main::EVENTS, [ 'list_files',       @a ]; $s->{listing} }
     sub download_file    { my ( $s, @a ) = @_; push @main::EVENTS, [ 'download_file',    @a ]; if ( $s->{dl_ok} // 1 ) { open my $fh, '>', $a[1] or die; print $fh 'payload'; close $fh } $s->{dl_ok} // 1 }
+    sub upload_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'upload_file',      @a ]; $s->{up_ok} // 1 }
     sub rename_file      { my ( $s, @a ) = @_; push @main::EVENTS, [ 'rename_file',      @a ]; $s->{ren_ok} }
     sub object_messages  { $_[0]->{messages} // [] }
 
@@ -61,7 +62,7 @@ sub setup {
     %Test::TB::STORE = ();
     $Test::TB::STORE{config} = encode_json(
         {
-            transports => { 7 => { delete => $o{delete_enabled} // 1, rename => 1, download => $o{download_enabled} // 1 } },
+            transports => { 7 => { delete => $o{delete_enabled} // 1, rename => 1, download => $o{download_enabled} // 1, upload => $o{upload_enabled} // 1 } },
             writers    => $o{writers} // ['alice'],
         }
     );
@@ -301,6 +302,93 @@ subtest 'download' => sub {
 
     my $hdr = Koha::Plugin::Com::OpenFifth::TransportBrowser::_content_disposition(qq{a"b\r\nSet-Cookie: x=1.csv});
     unlike( $hdr, qr/[\r\n]/, 'content-disposition has no CR/LF' );
+};
+
+sub urun {
+    my ( $p, $t, %o ) = @_;
+    open my $fh, '<', \'some,csv' or die;
+    return run( $p, $t, op => 'upload', name => 'new.csv', fh => $fh, size => 8, %o );
+}
+
+subtest 'upload' => sub {
+    plan tests => 35;
+    my $max     = $Koha::Plugin::Com::OpenFifth::TransportBrowser::Policy::MAX_UPLOAD_BYTES;
+    my @listing = ( { filename => 'report.csv', type => 'f' }, { filename => 'd', type => 'directory' } );
+
+    my ( $p, $t ) = setup( transport => { listing => \@listing } );
+    open my $fh, '<', \'abc' or die;
+    my $r = urun( $p, $t, fh => $fh );
+    is( $r->{ok}, 1, 'upload ok' );
+    is_deeply( ev(), [qw(logaction change_directory list_files upload_file)], 'order: audit, cd, list, upload' );
+    is_deeply( $EVENTS[1], [ 'change_directory', '/in' ], 'cd args' );
+    is( scalar( grep { $_ eq 'upload_file' } @{ ev() } ), 1, 'upload_file called once' );
+    is( $EVENTS[3][1], $fh, 'upload_file given the handle' );
+    is( $EVENTS[3][2], 'new.csv', 'upload_file given the name' );
+    is( $logged[0][1], 'UPLOAD', 'audited as UPLOAD' );
+    my $info = decode_json( $logged[0][3] );
+    is( $info->{name}, 'new.csv', 'audit has name' );
+    is( $info->{size}, 8,         'audit has size' );
+    is( $info->{outcome}, 'attempted', 'audited before transfer' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, name => 'Report.CSV' );
+    is( $r->{ok}, 0, 'case-insensitive collision refused' );
+    like( $r->{message}, qr/exist/i, 'message says exists' );
+    is( scalar( grep { $_ eq 'upload_file' } @{ ev() } ), 0, 'upload_file never called (collision)' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, name => 'D' );
+    is( $r->{ok}, 0, 'collision with directory name refused' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, size => $max + 1 );
+    is( $r->{ok}, 0, 'over cap refused' );
+    like( $r->{message}, qr/50 MB|too large|limit/i, 'size message' );
+    is( scalar( grep { $_ eq 'upload_file' } @{ ev() } ), 0, 'nothing sent (over cap)' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, size => $max );
+    is( $r->{ok}, 1, 'exactly at cap accepted' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = eval { urun( $p, $t, size => 0 ) };
+    ok( !$@, 'zero-byte does not die' );
+    is( $r->{ok}, 0, 'zero-byte refused' );
+    like( $r->{message}, qr/empty/i, 'message says empty' );
+    is( scalar( grep { $_ eq 'upload_file' } @{ ev() } ), 0, 'nothing sent (empty)' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, name => 'a/b' );
+    is( $r->{ok}, 0, 'name with slash refused' );
+    is( scalar @EVENTS, 0, 'untouched' );
+
+    my $base = \&Koha::Plugin::Com::OpenFifth::TransportBrowser::_upload_basename;
+    is( $base->('C:\x\y.csv'),   'y.csv', 'windows client path reduced' );
+    is( $base->('/tmp/x/y.csv'), 'y.csv', 'unix client path reduced' );
+    is( $base->('y.csv'),        'y.csv', 'plain name unchanged' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, fh => undef );
+    is( $r->{ok}, 0, 'missing handle refused' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing } );
+    $r = urun( $p, $t, userid => 'mallory' );
+    is( $r->{ok}, 0, 'not-allowed refused' );
+    is_deeply( ev(), ['logaction'], 'only denial audit; upload_file never called' );
+
+    ( $p, $t ) = setup( upload_enabled => 0, transport => { listing => \@listing } );
+    $r = urun( $p, $t );
+    is( $r->{ok}, 0, 'upload-off transport refused' );
+    is( scalar( grep { $_ eq 'upload_file' } @{ ev() } ), 0, 'upload_file never called (off)' );
+
+    ( $p, $t ) = setup( log_die => 1, transport => { listing => \@listing } );
+    urun( $p, $t );
+    is( scalar @EVENTS, 0, 'logaction dies: transport untouched' );
+
+    ( $p, $t ) = setup( transport => { listing => \@listing, up_ok => 0, messages => [ Test::Message->new( type => 'error', payload => { error => 'Disk full' } ) ] } );
+    $r = urun( $p, $t );
+    is( $r->{ok}, 0, 'transport failure -> not ok' );
+    like( $r->{message}, qr/Disk full/, 'error surfaced' );
 };
 
 subtest 'content-disposition header building' => sub {
