@@ -38,8 +38,12 @@
                 [% IF view == 'denied' %]
                     <h1>Access denied</h1>
                     <div class="alert alert-danger">
-                        You do not have permission to configure the Transport Browser. The
-                        <strong>manage_file_transports</strong> permission is required.
+                        [% IF denied_message %]
+                            [% denied_message | html %]
+                        [% ELSE %]
+                            You do not have permission to configure the Transport Browser. The
+                            <strong>manage_file_transports</strong> permission is required.
+                        [% END %]
                     </div>
                 [% ELSE %]
                     <h1>Transport Browser: Configure</h1>

@@ -12,7 +12,7 @@ A Koha plugin tool that provides a simple FTP/SFTP directory browser using the K
 
 ## Requirements
 
-- Koha 24.11 or later (requires Koha::File::Transport infrastructure)
+- Koha 25.11 or later (requires Koha::File::Transport infrastructure)
 - Configured transport servers (Administration > SFTP Servers)
 
 ## Installation
@@ -81,13 +81,23 @@ others on each file row):
 - **Delete**: removes a file after a confirmation page
 
 Rules: operations apply to files only, never directories; names may not
-contain `/` or be empty, `.` or `..`.
+contain `/` or any control character (including CR, LF, TAB and DEL), or be
+empty, `.` or `..`. Renaming a file to its current name is refused.
+
+Limits: the no-overwrite check is a list-then-write check, not atomic, so a
+file created by someone else in the instant between the two can still be
+replaced. The 50 MB upload cap is applied after the web server has received
+the body; set a request body limit at the proxy if you need to stop oversized
+uploads earlier.
 
 Every attempt, including refused ones, is recorded in the Koha action log
 under module `TRANSPORT_BROWSER` (actions `DOWNLOAD`, `UPLOAD`, `RENAME`,
 `DELETE`; the object is the transport id and the info holds the user, path,
-file name and outcome). The entry is written before the transfer starts: if
-it cannot be written the operation is refused (fail closed).
+file name and outcome). The `attempted` entry is written before the transfer
+starts: if it cannot be written the operation is refused (fail closed). A
+second, best-effort entry records the result (`success` or `failure`, with the
+error text); refused requests are recorded as `denied` or `rejected` (with the
+reason).
 
 ### Basic Directory Browsing
 
