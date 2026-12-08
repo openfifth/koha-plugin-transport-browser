@@ -67,7 +67,7 @@ subtest 'allowed' => sub {
 };
 
 subtest 'valid_name' => sub {
-    plan tests => 6;
+    plan tests => 8;
     my $v = $P->can('valid_name');
     is( $v->(''),           0, 'empty rejected' );
     is( $v->(undef),        0, 'undef rejected' );
@@ -75,6 +75,8 @@ subtest 'valid_name' => sub {
     is( $v->("a\0b"),       0, 'NUL rejected' );
     is( $v->('Report.CSV'), 1, 'normal name accepted' );
     is( $v->('..a'),        1, 'dots in name accepted' );
+    is( $v->('.'),          0, '. rejected' );
+    is( $v->('..'),         0, '.. rejected' );
 };
 
 subtest 'valid_path' => sub {
