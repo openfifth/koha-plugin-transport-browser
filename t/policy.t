@@ -67,8 +67,13 @@ subtest 'allowed' => sub {
 };
 
 subtest 'valid_name' => sub {
-    plan tests => 8;
+    plan tests => 13;
     my $v = $P->can('valid_name');
+    is( $v->("a\rb"),      0, 'CR rejected' );
+    is( $v->("a\nb"),      0, 'LF rejected' );
+    is( $v->("a\tb"),      0, 'TAB rejected' );
+    is( $v->("a\x7Fb"),    0, 'DEL rejected' );
+    is( $v->("a\x1Bb"),    0, 'ESC rejected' );
     is( $v->(''),           0, 'empty rejected' );
     is( $v->(undef),        0, 'undef rejected' );
     is( $v->('a/b'),        0, 'slash rejected' );
@@ -80,8 +85,12 @@ subtest 'valid_name' => sub {
 };
 
 subtest 'valid_path' => sub {
-    plan tests => 7;
+    plan tests => 11;
     my $v = $P->can('valid_path');
+    is( $v->("/a\rb"),   0, 'CR rejected' );
+    is( $v->("/a\nb"),   0, 'LF rejected' );
+    is( $v->("/a\tb"),   0, 'TAB rejected' );
+    is( $v->("/a\x7Fb"), 0, 'DEL rejected' );
     is( $v->('/a/../b'),  0, '.. segment rejected' );
     is( $v->('..'),       0, 'bare .. rejected' );
     is( $v->('/a/b/..'),  0, 'trailing .. rejected' );

@@ -88,7 +88,9 @@ sub allowed {
 
     valid_name($name);
 
-Returns 1 unless the name is empty, C<.>, C<..>, or contains C</> or NUL.
+Returns 1 unless the name is empty, C<.>, C<..>, or contains C</> or any control
+character (C<[\x00-\x1F\x7F]>; a bare CR on FTP's control channel could
+smuggle a second command).
 
 =cut
 
@@ -96,7 +98,7 @@ sub valid_name {
     my ($name) = @_;
     return 0 unless defined $name && length $name;
     return 0 if $name eq '.' || $name eq '..';
-    return 0 if $name =~ m{/} || $name =~ /\0/;
+    return 0 if $name =~ m{/} || $name =~ /[\x00-\x1F\x7F]/;
     return 1;
 }
 
@@ -104,14 +106,14 @@ sub valid_name {
 
     valid_path($path);
 
-Returns 0 if the path contains NUL or any whole C<..> segment, else 1.
+Returns 0 if the path contains a control character or any whole C<..> segment, else 1.
 
 =cut
 
 sub valid_path {
     my ($path) = @_;
     return 0 unless defined $path;
-    return 0 if $path =~ /\0/;
+    return 0 if $path =~ /[\x00-\x1F\x7F]/;
     return 0 if grep { $_ eq '..' } split m{/}, $path, -1;
     return 1;
 }
