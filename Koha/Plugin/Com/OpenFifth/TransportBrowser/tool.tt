@@ -53,7 +53,7 @@
         [% WRAPPER breadcrumb_item %]
             <a href="/cgi-bin/koha/plugins/plugins-home.pl">Plugins</a>
         [% END %]
-        [% IF view == 'browse' %]
+        [% IF view == 'browse' || view == 'confirm' %]
             [% WRAPPER breadcrumb_item %]
                 <a href="/cgi-bin/koha/plugins/run.pl?class=[% CLASS %]&method=tool">Transport Browser</a>
             [% END %]
@@ -148,6 +148,12 @@
                         </a>
                     </div>
 
+                    [% IF status %]
+                        <div class="alert [% status.ok ? 'alert-success' : 'alert-danger' %]">
+                            [% status.message | html %]
+                        </div>
+                    [% END %]
+
                     [% IF listing_error %]
                         <div class="alert alert-warning">
                             <strong>Warning:</strong> Could not list directory contents: [% listing_error | html %]
@@ -164,6 +170,7 @@
                                         <th>Size</th>
                                         <th>Modified</th>
                                         <th>Permissions</th>
+                                        [% IF can.delete %]<th>Actions</th>[% END %]
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -204,6 +211,15 @@
                                                     &mdash;
                                                 [% END %]
                                             </td>
+                                            [% IF can.delete %]
+                                                <td>
+                                                    [% UNLESS file.is_dir %]
+                                                        <a href="/cgi-bin/koha/plugins/run.pl?class=[% CLASS %]&method=tool&op=confirm-delete&transport_id=[% transport_id %]&path=[% current_path | uri %]&name=[% file.name | uri %]" class="btn btn-default btn-sm">
+                                                            <i class="fa fa-trash"></i> Delete
+                                                        </a>
+                                                    [% END %]
+                                                </td>
+                                            [% END %]
                                         </tr>
                                     [% END %]
                                 </tbody>
@@ -214,6 +230,25 @@
                             <p>This directory is empty.</p>
                         </div>
                     [% END %]
+
+                [% ELSIF view == 'confirm' %]
+                    <!-- Confirmation View -->
+                    <h1>Confirm delete</h1>
+                    <div class="alert alert-warning">
+                        Permanently delete <strong>[% file_name | html %]</strong> from
+                        <code>[% current_path | html %]</code>? This cannot be undone.
+                    </div>
+                    <form method="post" action="/cgi-bin/koha/plugins/run.pl">
+                        <input type="hidden" name="class" value="[% CLASS | html %]">
+                        <input type="hidden" name="method" value="tool">
+                        <input type="hidden" name="op" value="cud-[% confirm_op | html %]">
+                        <input type="hidden" name="csrf_token" value="[% csrf_token | html %]">
+                        <input type="hidden" name="transport_id" value="[% transport_id | html %]">
+                        <input type="hidden" name="path" value="[% current_path | html %]">
+                        <input type="hidden" name="name" value="[% file_name | html %]">
+                        <button type="submit" class="btn btn-danger"><i class="fa fa-trash"></i> Delete</button>
+                        <a href="/cgi-bin/koha/plugins/run.pl?class=[% CLASS %]&method=tool&transport_id=[% transport_id | uri %]&path=[% current_path | uri %]" class="btn btn-default">Cancel</a>
+                    </form>
 
                 [% ELSIF view == 'error' %]
                     <!-- Error View -->
@@ -231,8 +266,12 @@
                     <!-- Access denied View -->
                     <h1>Access denied</h1>
                     <div class="alert alert-danger">
-                        You do not have permission to use the Transport Browser. The
-                        <strong>manage_file_transports</strong> permission is required.
+                        [% IF denied_message %]
+                            [% denied_message | html %]
+                        [% ELSE %]
+                            You do not have permission to use the Transport Browser. The
+                            <strong>manage_file_transports</strong> permission is required.
+                        [% END %]
                     </div>
 
                 [% ELSE %]
