@@ -88,13 +88,14 @@ sub allowed {
 
     valid_name($name);
 
-Returns 1 unless the name is empty or contains C</> or NUL.
+Returns 1 unless the name is empty, C<.>, C<..>, or contains C</> or NUL.
 
 =cut
 
 sub valid_name {
     my ($name) = @_;
     return 0 unless defined $name && length $name;
+    return 0 if $name eq '.' || $name eq '..';
     return 0 if $name =~ m{/} || $name =~ /\0/;
     return 1;
 }
