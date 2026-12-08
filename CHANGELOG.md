@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   choose, per transport, which file operations are enabled, and which users
   may change files. Saving requires the `manage_file_transports` permission
   and is CSRF-protected.
+- File operations on a transport, each enabled per transport and only for
+  listed users: download, upload, rename and delete. Files only; no
+  overwrite; uploads capped at 50 MB (empty files refused). Every attempt is
+  written to the action log under `TRANSPORT_BROWSER` before it happens, and
+  the operation is refused if that write fails.
 
 ### Changed
 

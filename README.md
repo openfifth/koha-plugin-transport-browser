@@ -8,6 +8,7 @@ A Koha plugin tool that provides a simple FTP/SFTP directory browser using the K
 - Navigate remote directory structures
 - View file listings with details (name, size, modification time, permissions)
 - Works with Koha's built-in transport server configuration
+- Optionally download, upload, rename and delete files, per transport, for named users (view-only until configured)
 
 ## Requirements
 
@@ -46,6 +47,47 @@ Before using the Transport Browser, ensure transport servers are configured:
    - **Download directory**: Optional default download path
 4. Test the connection to ensure it works
 5. Save the configuration
+
+### Permissions and Configuration
+
+The whole tool requires the `manage_file_transports` permission. Staff without
+it see an access-denied page. Saving settings on the Configure page also
+requires `manage_file_transports`.
+
+Everything is view-only until configured. To enable file operations:
+
+1. Go to **Tools > Plugins**, then **Actions > Configure** for Transport Browser
+2. For each transport, tick the operations to enable: download, upload,
+   rename, delete
+3. List the login names (userids) of the staff who may change files
+4. Save
+
+An operation is available only when the transport has it enabled **and** the
+user is listed. There is no superlibrarian exemption. By default no operation
+is enabled on any transport and no user is listed.
+
+### File Operations
+
+Enabled operations appear in the file listing (upload above the table, the
+others on each file row):
+
+- **Download**: fetches the file through the server and sends it to your browser
+- **Upload**: sends a chosen file to the current directory. The name is the
+  uploaded file's own name. Uploads never overwrite an existing file or
+  directory (name clashes are case-insensitive), are limited to 50 MB, and
+  empty files are refused
+- **Rename**: renames a file in the same directory; it will not replace an
+  existing name
+- **Delete**: removes a file after a confirmation page
+
+Rules: operations apply to files only, never directories; names may not
+contain `/` or be empty, `.` or `..`.
+
+Every attempt, including refused ones, is recorded in the Koha action log
+under module `TRANSPORT_BROWSER` (actions `DOWNLOAD`, `UPLOAD`, `RENAME`,
+`DELETE`; the object is the transport id and the info holds the user, path,
+file name and outcome). The entry is written before the transfer starts: if
+it cannot be written the operation is refused (fail closed).
 
 ### Basic Directory Browsing
 
